@@ -84,7 +84,7 @@ public final class VideoPlayerController: ObservableObject {
     @Published public private(set) var siblingVideos: [URL] = []
     @Published public private(set) var currentSiblingIndex: Int = 0
 
-    public var isScrubbing: Bool = false
+    @Published public private(set) var isScrubbing: Bool = false
 
     private let player = AVPlayer()
     private nonisolated(unsafe) var videoOutput: AVPlayerItemVideoOutput?
@@ -92,6 +92,10 @@ public final class VideoPlayerController: ObservableObject {
     private var endObserver: NSObjectProtocol?
     private var statusObserver: NSKeyValueObservation?
     private var loadTask: Task<Void, Never>?
+
+    private var wasPlayingBeforeScrub: Bool = false
+    private var isSeekInFlight: Bool = false
+    private var pendingScrubTime: Double?
 
     public nonisolated static let supportedVideoExtensions: Set<String> = ["mov", "mp4", "m4v"]
 
@@ -152,6 +156,10 @@ public final class VideoPlayerController: ObservableObject {
         isLoaded = false
         currentTime = 0
         duration = 0
+        isScrubbing = false
+        wasPlayingBeforeScrub = false
+        isSeekInFlight = false
+        pendingScrubTime = nil
         renderer?.clearFrame()
 
         // 1. Instant multi-brand Log metadata parse (< 2ms)
@@ -330,6 +338,79 @@ public final class VideoPlayerController: ObservableObject {
         }
     }
 
+    public func beginScrubbing() {
+        guard !isScrubbing else { return }
+        wasPlayingBeforeScrub = isPlaying
+        isScrubbing = true
+        pendingScrubTime = nil
+        if isPlaying {
+            player.pause()
+            isPlaying = false
+        }
+    }
+
+    public func scrub(to seconds: Double) {
+        if !isScrubbing {
+            beginScrubbing()
+        }
+        let clamped = max(0, min(seconds, max(duration, 0)))
+        currentTime = clamped
+
+        if isSeekInFlight {
+            pendingScrubTime = clamped
+            return
+        }
+        performCoalescedScrubSeek(to: clamped)
+    }
+
+    public func endScrubbing(at seconds: Double) {
+        let clamped = max(0, min(seconds, max(duration, 0)))
+        let shouldResume = wasPlayingBeforeScrub
+        wasPlayingBeforeScrub = false
+        pendingScrubTime = nil
+        currentTime = clamped
+
+        let cmTime = CMTime(seconds: clamped, preferredTimescale: 6000)
+        isSeekInFlight = true
+        player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isSeekInFlight = false
+                self.isScrubbing = false
+                if let pb = self.copyPixelBufferForced() {
+                    self.renderer?.setExplicitPixelBuffer(pb)
+                }
+                if shouldResume {
+                    if self.duration > 0 && clamped >= self.duration - 0.05 && !AppSettings.shared.loopPlayback {
+                        self.isPlaying = false
+                    } else {
+                        self.play()
+                    }
+                }
+            }
+        }
+    }
+
+    private func performCoalescedScrubSeek(to seconds: Double) {
+        isSeekInFlight = true
+        let cmTime = CMTime(seconds: seconds, preferredTimescale: 6000)
+        let tol = CMTime(seconds: 0.04, preferredTimescale: 600)
+        player.seek(to: cmTime, toleranceBefore: tol, toleranceAfter: tol) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let pb = self.copyPixelBufferForced() {
+                    self.renderer?.setExplicitPixelBuffer(pb)
+                }
+                if self.isScrubbing, let next = self.pendingScrubTime {
+                    self.pendingScrubTime = nil
+                    self.performCoalescedScrubSeek(to: next)
+                } else {
+                    self.isSeekInFlight = false
+                }
+            }
+        }
+    }
+
     public func seek(to seconds: Double) {
         let clamped = max(0, min(seconds, max(duration, 0)))
         let cmTime = CMTime(seconds: clamped, preferredTimescale: 6000)
@@ -391,6 +472,7 @@ public final class VideoPlayerController: ObservableObject {
     }
 
     private func handlePlaybackEnded() {
+        guard !isScrubbing else { return }
         if AppSettings.shared.loopPlayback {
             seek(to: 0)
             play()

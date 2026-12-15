@@ -189,8 +189,6 @@ private struct QuickLookHUDView: View {
     var onOpenInMainPlayer: () -> Void
 
     @State private var isHovering: Bool = true
-    @State private var scrubbingValue: Double = 0
-    @State private var isDraggingSlider: Bool = false
 
     private let nikonYellow = Color(red: 1.0, green: 0.84, blue: 0.04)
 
@@ -321,27 +319,25 @@ private struct QuickLookHUDView: View {
                     .buttonStyle(.plain)
                     .help("播放 / 暂停 (P)")
 
-                    Text(formatTime(isDraggingSlider ? scrubbingValue : controller.currentTime))
+                    Text(formatTime(controller.currentTime))
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(.white.opacity(0.85))
                         .frame(width: 52, alignment: .trailing)
 
-                    Slider(
-                        value: Binding(
-                            get: { isDraggingSlider ? scrubbingValue : controller.currentTime },
-                            set: { val in
-                                scrubbingValue = val
-                                controller.seek(to: val)
-                            }
-                        ),
-                        in: 0...max(controller.duration, 0.01),
-                        onEditingChanged: { editing in
-                            isDraggingSlider = editing
-                            controller.isScrubbing = editing
-                            if editing { scrubbingValue = controller.currentTime }
+                    VideoScrubberView(
+                        currentTime: controller.currentTime,
+                        duration: controller.duration,
+                        onScrubBegin: {
+                            controller.beginScrubbing()
+                        },
+                        onScrubChange: { sec in
+                            controller.scrub(to: sec)
+                        },
+                        onScrubEnd: { sec in
+                            controller.endScrubbing(at: sec)
                         }
                     )
-                    .tint(nikonYellow)
+                    .frame(height: 20)
 
                     Text(formatTime(controller.duration))
                         .font(.system(size: 10.5, design: .monospaced))
@@ -381,7 +377,7 @@ private struct QuickLookHUDView: View {
                 .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 0.7))
                 .padding(.horizontal, 16)
                 .padding(.bottom, 12)
-                .opacity(isHovering || !controller.isPlaying || isDraggingSlider ? 1 : 0)
+                .opacity(isHovering || !controller.isPlaying || controller.isScrubbing ? 1 : 0)
             }
         }
         .preferredColorScheme(.dark)

@@ -10,8 +10,6 @@ public struct PlayerWindowView: View {
     @State private var showInspector: Bool = false
     @State private var isHovering: Bool = true
     @State private var hoverHideTask: Task<Void, Never>?
-    @State private var scrubbingValue: Double = 0
-    @State private var isDraggingSlider: Bool = false
     @State private var importError: String?
 
     public var onOpenSettings: () -> Void
@@ -125,7 +123,7 @@ public struct PlayerWindowView: View {
     }
 
     private var shouldShowChrome: Bool {
-        isHovering || !controller.isPlaying || showInspector || isDraggingSlider
+        isHovering || !controller.isPlaying || showInspector || controller.isScrubbing
     }
 
     // MARK: - Top Bar
@@ -385,29 +383,25 @@ public struct PlayerWindowView: View {
         VStack(spacing: 8) {
             // Scrubber
             HStack(spacing: 10) {
-                Text(formatTime(isDraggingSlider ? scrubbingValue : controller.currentTime))
+                Text(formatTime(controller.currentTime))
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.white.opacity(0.85))
                     .frame(width: 62, alignment: .trailing)
 
-                Slider(
-                    value: Binding(
-                        get: { isDraggingSlider ? scrubbingValue : controller.currentTime },
-                        set: { newVal in
-                            scrubbingValue = newVal
-                            controller.seek(to: newVal)
-                        }
-                    ),
-                    in: 0...max(controller.duration, 0.01),
-                    onEditingChanged: { editing in
-                        isDraggingSlider = editing
-                        controller.isScrubbing = editing
-                        if editing {
-                            scrubbingValue = controller.currentTime
-                        }
+                VideoScrubberView(
+                    currentTime: controller.currentTime,
+                    duration: controller.duration,
+                    onScrubBegin: {
+                        controller.beginScrubbing()
+                    },
+                    onScrubChange: { sec in
+                        controller.scrub(to: sec)
+                    },
+                    onScrubEnd: { sec in
+                        controller.endScrubbing(at: sec)
                     }
                 )
-                .tint(nikonYellow)
+                .frame(height: 22)
 
                 Text(formatTime(controller.duration))
                     .font(.system(size: 11, design: .monospaced))
@@ -644,7 +638,7 @@ public struct PlayerWindowView: View {
             try? await Task.sleep(nanoseconds: 2_600_000_000)
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                if controller.isPlaying && !isDraggingSlider {
+                if controller.isPlaying && !controller.isScrubbing {
                     isHovering = false
                 }
             }
