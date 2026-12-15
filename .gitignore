@@ -1,0 +1,21 @@
+# macOS & Xcode
+.DS_Store
+*.xcuserdata
+*.xcworkspace/xcuserdata/
+DerivedData/
+
+# SwiftPM & Build Output
+.build/
+.swiftpm/
+build/
+
+# Local test videos & third-party sample packs (never commit personal footage!)
+*.mov
+*.MOV
+*.mp4
+*.MP4
+*.m4v
+*.M4V
+*.nev
+*.NEV
+N-Log_BT2020_to_REC709_BT1886_size_33/
