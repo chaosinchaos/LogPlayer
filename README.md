@@ -6,6 +6,19 @@ A fast, native macOS video player & Finder Quick Look-style HUD for camera **Log
 
 ---
 
+## Download & Install / 下载安装
+
+Download the latest universal macOS release (**Apple Silicon & Intel**, macOS 13.0+) from **[GitHub Releases](https://github.com/chaosinchaos/LogPlayer/releases/latest)**:
+
+1. Download **`LogPlayer-v1.0.0-macOS-universal.dmg`** (or `.zip`) and drag `LogPlayer.app` into **`/Applications`**.
+2. **First Launch Note (Gatekeeper)**: Since this is an open-source ad-hoc signed build (not notarized with a paid Apple Developer certificate), macOS may show *"LogPlayer is damaged / cannot be verified"* on first launch after downloading from a browser. Clear the quarantine attribute once in Terminal:
+   ```bash
+   xattr -cr /Applications/LogPlayer.app
+   ```
+   Or go to **System Settings → Privacy & Security** and click **Open Anyway**.
+
+---
+
 ## Supported Camera Log Profiles
 
 | Brand | Log Profiles | Metadata Detection | Out-of-the-Box LUT |

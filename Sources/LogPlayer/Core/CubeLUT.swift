@@ -180,7 +180,7 @@ public struct CubeLUT: Sendable {
         #else
         let bits = value.bitPattern
         let sign = UInt16((bits >> 16) & 0x8000)
-        var exp = Int((bits >> 23) & 0xFF) - 127 + 15
+        let exp = Int((bits >> 23) & 0xFF) - 127 + 15
         let mant = bits & 0x007F_FFFF
         if exp <= 0 {
             if exp < -10 { return sign }
