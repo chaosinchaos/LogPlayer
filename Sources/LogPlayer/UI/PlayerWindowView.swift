@@ -9,6 +9,7 @@ public struct PlayerWindowView: View {
 
     @State private var showInspector: Bool = false
     @State private var isHovering: Bool = true
+    @State private var isHoveringControls: Bool = false
     @State private var hoverHideTask: Task<Void, Never>?
     @State private var importError: String?
 
@@ -34,14 +35,6 @@ public struct PlayerWindowView: View {
                     onDoubleClick: toggleFullscreen
                 )
                 .ignoresSafeArea()
-                .onContinuousHover { phase in
-                    switch phase {
-                    case .active:
-                        revealControlsTemporarily()
-                    case .ended:
-                        scheduleControlsHide()
-                    }
-                }
 
                 // Split-screen Before / After Labels
                 if controller.splitCompareEnabled {
@@ -66,12 +59,18 @@ public struct PlayerWindowView: View {
                 // Top & Bottom Floating Chrome
                 VStack(spacing: 0) {
                     topBar
+                        .onHover { hovering in
+                            updateControlsHover(hovering)
+                        }
                         .opacity(shouldShowChrome ? 1 : 0)
                         .animation(.easeInOut(duration: 0.2), value: shouldShowChrome)
 
                     Spacer()
 
                     bottomControlBar
+                        .onHover { hovering in
+                            updateControlsHover(hovering)
+                        }
                         .opacity(shouldShowChrome ? 1 : 0)
                         .animation(.easeInOut(duration: 0.2), value: shouldShowChrome)
                 }
@@ -95,6 +94,17 @@ public struct PlayerWindowView: View {
         }
         .preferredColorScheme(.dark)
         .frame(minWidth: 780, minHeight: 480)
+        .onContinuousHover { phase in
+            guard controller.currentURL != nil else { return }
+            switch phase {
+            case .active:
+                revealControlsTemporarily()
+            case .ended:
+                if !isHoveringControls {
+                    scheduleControlsHide()
+                }
+            }
+        }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             loadDroppedProviders(providers)
             return true
@@ -123,7 +133,7 @@ public struct PlayerWindowView: View {
     }
 
     private var shouldShowChrome: Bool {
-        isHovering || !controller.isPlaying || showInspector || controller.isScrubbing
+        isHovering || isHoveringControls || !controller.isPlaying || showInspector || controller.isScrubbing
     }
 
     // MARK: - Top Bar
@@ -627,18 +637,33 @@ public struct PlayerWindowView: View {
 
     // MARK: - Actions
 
+    private func updateControlsHover(_ hovering: Bool) {
+        isHoveringControls = hovering
+        if hovering {
+            isHovering = true
+            hoverHideTask?.cancel()
+        } else {
+            scheduleControlsHide()
+        }
+    }
+
     private func revealControlsTemporarily() {
         isHovering = true
-        scheduleControlsHide()
+        if isHoveringControls {
+            hoverHideTask?.cancel()
+        } else {
+            scheduleControlsHide()
+        }
     }
 
     private func scheduleControlsHide() {
         hoverHideTask?.cancel()
+        guard !isHoveringControls else { return }
         hoverHideTask = Task {
             try? await Task.sleep(nanoseconds: 2_600_000_000)
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                if controller.isPlaying && !controller.isScrubbing {
+                if controller.isPlaying && !controller.isScrubbing && !isHoveringControls {
                     isHovering = false
                 }
             }

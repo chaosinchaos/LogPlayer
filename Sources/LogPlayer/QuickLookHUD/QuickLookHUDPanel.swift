@@ -189,6 +189,8 @@ private struct QuickLookHUDView: View {
     var onOpenInMainPlayer: () -> Void
 
     @State private var isHovering: Bool = true
+    @State private var isHoveringControls: Bool = false
+    @State private var hoverHideTask: Task<Void, Never>?
 
     private let nikonYellow = Color(red: 1.0, green: 0.84, blue: 0.04)
 
@@ -199,11 +201,6 @@ private struct QuickLookHUDView: View {
 
             MetalPlayerNSView(controller: controller)
                 .ignoresSafeArea()
-                .onHover { hovering in
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        isHovering = hovering
-                    }
-                }
 
             if controller.splitCompareEnabled {
                 VStack {
@@ -377,10 +374,65 @@ private struct QuickLookHUDView: View {
                 .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 0.7))
                 .padding(.horizontal, 16)
                 .padding(.bottom, 12)
-                .opacity(isHovering || !controller.isPlaying || controller.isScrubbing ? 1 : 0)
+                .onHover { hovering in
+                    isHoveringControls = hovering
+                    if hovering {
+                        hoverHideTask?.cancel()
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            isHovering = true
+                        }
+                    } else {
+                        scheduleHide()
+                    }
+                }
+                .opacity(shouldShowBottomBar ? 1 : 0)
+                .animation(.easeInOut(duration: 0.18), value: shouldShowBottomBar)
             }
         }
         .preferredColorScheme(.dark)
+        .onContinuousHover { phase in
+            switch phase {
+            case .active:
+                revealTemporarily()
+            case .ended:
+                if !isHoveringControls {
+                    scheduleHide()
+                }
+            }
+        }
+    }
+
+    private var shouldShowBottomBar: Bool {
+        isHovering || isHoveringControls || !controller.isPlaying || controller.isScrubbing
+    }
+
+    private func revealTemporarily() {
+        if !isHovering {
+            withAnimation(.easeInOut(duration: 0.18)) {
+                isHovering = true
+            }
+        }
+        if isHoveringControls {
+            hoverHideTask?.cancel()
+        } else {
+            scheduleHide()
+        }
+    }
+
+    private func scheduleHide() {
+        hoverHideTask?.cancel()
+        guard !isHoveringControls else { return }
+        hoverHideTask = Task {
+            try? await Task.sleep(nanoseconds: 2_200_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                if controller.isPlaying && !controller.isScrubbing && !isHoveringControls {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        isHovering = false
+                    }
+                }
+            }
+        }
     }
 
     private var hudBadgeText: String {
