@@ -11,8 +11,8 @@ A fast, native macOS video player & Finder Quick Look-style HUD for camera **Log
 Download the latest universal macOS release (**Apple Silicon & Intel**, macOS 13.0+) from **[GitHub Releases](https://github.com/chaosinchaos/LogPlayer/releases/latest)**：
 
 1. **Install / 安装**
-   - Download **`LogPlayer-v1.0.0-macOS-universal.dmg`** (or `.zip`) and drag `LogPlayer.app` into **`/Applications`**.
-   - 下载 **`LogPlayer-v1.0.0-macOS-universal.dmg`**（或 `.zip`），将 `LogPlayer.app` 拖入 **`应用程序 (/Applications)`** 文件夹。
+   - Download **`LogPlayer-v1.0.1-macOS-universal.dmg`** (or `.zip`) and drag `LogPlayer.app` into **`/Applications`**.
+   - 下载 **`LogPlayer-v1.0.1-macOS-universal.dmg`**（或 `.zip`），将 `LogPlayer.app` 拖入 **`应用程序 (/Applications)`** 文件夹。
 
 2. **First Launch Note (macOS Gatekeeper) / 首次打开说明**
    - Since this is an open-source ad-hoc signed build (not notarized with a paid Apple Developer certificate), macOS may show *"LogPlayer is damaged / cannot be verified"* on first launch after downloading from a browser. Run once in Terminal:
@@ -113,7 +113,7 @@ cd LogPlayer
 ./scripts/build_app.sh release
 
 # Or build Universal (arm64 + x86_64) DMG & ZIP -> build/release-assets/
-./scripts/package_release.sh 1.0.0
+./scripts/package_release.sh 1.0.1
 ```
 
 ### Run Unit Tests / 运行单元测试
