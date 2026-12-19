@@ -64,7 +64,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
 
     public func applicationWillTerminate(_ notification: Notification) {
         finderInterceptor.stop()
-        quickLookHUD.close()
+        quickLookHUD.close(restorePreviousFocus: false)
         playerController.cleanup()
     }
 

@@ -9,6 +9,7 @@ public final class QuickLookHUDManager {
 
     private var panel: QuickLookFloatingPanel?
     private var localKeyMonitor: Any?
+    private var previousFrontmostApp: NSRunningApplication?
 
     public var isVisible: Bool {
         panel?.isVisible ?? false
@@ -17,6 +18,12 @@ public final class QuickLookHUDManager {
     public init() {}
 
     public func show(url: URL) {
+        if !isVisible,
+           let front = NSWorkspace.shared.frontmostApplication,
+           front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            previousFrontmostApp = front
+        }
+
         let targetPanel = ensurePanel()
         controller.open(url: url, autoPlay: true)
 
@@ -28,11 +35,23 @@ public final class QuickLookHUDManager {
         installKeyMonitor()
     }
 
-    public func close() {
+    public func close(restorePreviousFocus: Bool = true) {
         removeKeyMonitor()
         controller.pause()
         controller.renderer?.clearFrame()
         panel?.orderOut(nil)
+
+        let appToRestore = previousFrontmostApp
+        previousFrontmostApp = nil
+
+        if restorePreviousFocus, let appToRestore, !appToRestore.isTerminated {
+            if #available(macOS 14.0, *) {
+                NSApp.yieldActivation(to: appToRestore)
+                appToRestore.activate()
+            } else {
+                appToRestore.activate(options: [.activateIgnoringOtherApps])
+            }
+        }
     }
 
     private func ensurePanel() -> QuickLookFloatingPanel {
@@ -70,7 +89,7 @@ public final class QuickLookHUDManager {
             onOpenInMainPlayer: { [weak self] in
                 guard let self, let url = self.controller.currentURL else { return }
                 let time = self.controller.currentTime
-                self.close()
+                self.close(restorePreviousFocus: false)
                 self.onOpenInMainPlayer?(url, time)
             }
         )
@@ -121,7 +140,7 @@ public final class QuickLookHUDManager {
             case 36: // Enter -> Open in Full Player
                 if let url = self.controller.currentURL {
                     let time = self.controller.currentTime
-                    self.close()
+                    self.close(restorePreviousFocus: false)
                     self.onOpenInMainPlayer?(url, time)
                 }
                 return nil
