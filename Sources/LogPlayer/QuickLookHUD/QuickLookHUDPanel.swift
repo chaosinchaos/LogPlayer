@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Combine
 
 /// Floating borderless Quick Look-style HUD window for instant Finder preview with real-time Metal 3D LUT.
 @MainActor
@@ -10,14 +11,61 @@ public final class QuickLookHUDManager {
     private var panel: QuickLookFloatingPanel?
     private var localKeyMonitor: Any?
     private var previousFrontmostApp: NSRunningApplication?
+    private var initialOpenedURL: URL?
+    private var appActivateObserver: NSObjectProtocol?
+    private var techInfoCancellable: AnyCancellable?
+    private var lastAppliedAspect: CGFloat = 0
 
     public var isVisible: Bool {
         panel?.isVisible ?? false
     }
 
-    public init() {}
+    public init() {
+        // Automatically dismiss Quick Look HUD when user switches to an unrelated app
+        // (matching native macOS Quick Look behavior — only stays open for Finder & LogPlayer).
+        appActivateObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
+                return
+            }
+            let pid = app.processIdentifier
+            let bundleID = app.bundleIdentifier
+            Task { @MainActor [weak self] in
+                guard let self, self.isVisible else { return }
+                let myPID = ProcessInfo.processInfo.processIdentifier
+                if pid != myPID && bundleID != "com.apple.finder" {
+                    self.close(restorePreviousFocus: false)
+                }
+            }
+        }
+
+        // Smoothly adapt HUD panel aspect ratio whenever a video's actual displaySize (incl. 90°/270° rotation) loads
+        techInfoCancellable = controller.$techInfo
+            .receive(on: RunLoop.main)
+            .sink { [weak self] info in
+                guard let self, let panel = self.panel, panel.isVisible else { return }
+                guard info.displaySize.width > 0, info.displaySize.height > 0 else { return }
+                let aspect = info.displaySize.width / info.displaySize.height
+                if abs(aspect - self.lastAppliedAspect) > 0.08 {
+                    self.resizePanel(panel, aspect: aspect, preserveCenter: true, animate: true)
+                }
+            }
+    }
+
+    deinit {
+        if let appActivateObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(appActivateObserver)
+        }
+    }
 
     public func show(url: URL) {
+        // Capture Finder's frontmost app AND exact visual sort order BEFORE activating LogPlayer!
+        let finderOrderedVideos = FinderSelectionMonitor.shared.fetchOrderedVideos(around: url)
+        initialOpenedURL = url
+
         if !isVisible,
            let front = NSWorkspace.shared.frontmostApplication,
            front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
@@ -25,24 +73,55 @@ public final class QuickLookHUDManager {
         }
 
         let targetPanel = ensurePanel()
-        controller.open(url: url, autoPlay: true)
+        controller.open(url: url, autoPlay: true, customSiblings: finderOrderedVideos)
 
-        // Resize cleanly to match video aspect ratio once loaded (or immediately using metadata width/height)
-        resizePanel(targetPanel, for: controller.videoMetadata)
+        // Initial sizing from metadata if available (will refine smoothly once techInfo.displaySize loads)
+        let initialAspect: CGFloat
+        if let w = controller.videoMetadata.width, let h = controller.videoMetadata.height, w > 0, h > 0 {
+            initialAspect = CGFloat(w) / CGFloat(h)
+        } else {
+            initialAspect = 16.0 / 9.0
+        }
+        resizePanel(targetPanel, aspect: initialAspect, preserveCenter: false, animate: false)
 
         targetPanel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         installKeyMonitor()
     }
 
+    /// Updates the floating HUD to a newly selected Finder file WITHOUT stealing focus from Finder.
+    public func updateSilently(url: URL) {
+        guard isVisible else { return }
+        if controller.currentURL?.standardizedFileURL.path == url.standardizedFileURL.path {
+            return
+        }
+        let finderOrderedVideos = FinderSelectionMonitor.shared.fetchOrderedVideos(around: url)
+        initialOpenedURL = url
+        controller.open(url: url, autoPlay: true, customSiblings: finderOrderedVideos, clearPreviousFrame: false)
+    }
+
     public func close(restorePreviousFocus: Bool = true) {
         removeKeyMonitor()
-        controller.pause()
-        controller.renderer?.clearFrame()
+        FinderSelectionMonitor.shared.invalidateCache()
+
+        let finalURL = controller.currentURL
+        let startedURL = initialOpenedURL
+        initialOpenedURL = nil
+
+        controller.stop()
         panel?.orderOut(nil)
 
         let appToRestore = previousFrontmostApp
         previousFrontmostApp = nil
+
+        let shouldSyncFinder = restorePreviousFocus
+            && (appToRestore?.bundleIdentifier == "com.apple.finder")
+            && finalURL != nil
+            && finalURL?.standardizedFileURL.path != startedURL?.standardizedFileURL.path
+
+        if shouldSyncFinder, let finalURL {
+            _ = FinderSelectionMonitor.shared.selectFileInFinder(finalURL)
+        }
 
         if restorePreviousFocus, let appToRestore, !appToRestore.isTerminated {
             if #available(macOS 14.0, *) {
@@ -99,31 +178,34 @@ public final class QuickLookHUDManager {
         return newPanel
     }
 
-    private func resizePanel(_ panel: NSPanel, for meta: VideoLogMetadata) {
-        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+    private func resizePanel(_ panel: NSPanel, aspect: CGFloat, preserveCenter: Bool, animate: Bool) {
+        guard let screen = panel.screen ?? NSScreen.main ?? NSScreen.screens.first else { return }
         let visible = screen.visibleFrame
         let maxW = visible.width * 0.74
         let maxH = visible.height * 0.78
 
-        let aspect: CGFloat
-        if let w = meta.width, let h = meta.height, w > 0, h > 0 {
-            aspect = CGFloat(w) / CGFloat(h)
-        } else {
-            aspect = 16.0 / 9.0
-        }
-
+        let clampedAspect = max(0.35, min(3.2, aspect))
         var targetW = maxW
-        var targetH = targetW / aspect
+        var targetH = targetW / clampedAspect
         if targetH > maxH {
             targetH = maxH
-            targetW = targetH * aspect
+            targetW = targetH * clampedAspect
         }
-        targetW = max(620, targetW)
-        targetH = max(380, targetH)
+        targetW = max(420, targetW)
+        targetH = max(360, targetH)
 
-        let originX = visible.midX - targetW / 2
-        let originY = visible.midY - targetH / 2
-        panel.setFrame(NSRect(x: originX, y: originY, width: targetW, height: targetH), display: true)
+        let centerX = preserveCenter ? panel.frame.midX : visible.midX
+        let centerY = preserveCenter ? panel.frame.midY : visible.midY
+        var originX = centerX - targetW / 2
+        var originY = centerY - targetH / 2
+
+        // Keep panel cleanly inside visible screen bounds
+        originX = max(visible.minX + 16, min(originX, visible.maxX - targetW - 16))
+        originY = max(visible.minY + 16, min(originY, visible.maxY - targetH - 16))
+
+        lastAppliedAspect = clampedAspect
+        let frame = NSRect(x: originX, y: originY, width: targetW, height: targetH)
+        panel.setFrame(frame, display: true, animate: animate)
     }
 
     private func installKeyMonitor() {
@@ -133,8 +215,27 @@ public final class QuickLookHUDManager {
                 return event
             }
 
+            // Cmd + W -> Close HUD cleanly (matches native Quick Look)
+            if event.modifierFlags.contains(.command),
+               event.charactersIgnoringModifiers?.lowercased() == "w" {
+                self.close()
+                return nil
+            }
+
+            // Shift + Left / Right -> Seek -5s / +5s inside HUD
+            if event.modifierFlags.contains(.shift) {
+                if event.keyCode == 123 {
+                    self.controller.jump(by: -5)
+                    return nil
+                } else if event.keyCode == 124 {
+                    self.controller.jump(by: 5)
+                    return nil
+                }
+            }
+
             switch event.keyCode {
-            case 49, 53: // Space or Escape -> Close HUD (matches macOS Quick Look)
+            case 49, 53: // Space or Escape -> Close HUD (ignore key repeat so holding Space never flickers)
+                if event.isARepeat { return nil }
                 self.close()
                 return nil
             case 36: // Enter -> Open in Full Player
@@ -144,11 +245,19 @@ public final class QuickLookHUDManager {
                     self.onOpenInMainPlayer?(url, time)
                 }
                 return nil
-            case 123, 126: // Left / Up -> Previous video in folder
-                self.controller.openPreviousVideo()
+            case 123, 126: // Left / Up -> Previous video in folder (stops cleanly at first item like native Quick Look)
+                if self.controller.openPreviousVideo(wrap: false),
+                   self.previousFrontmostApp?.bundleIdentifier == "com.apple.finder",
+                   let url = self.controller.currentURL {
+                    FinderSelectionMonitor.shared.selectFileInFinderAsync(url)
+                }
                 return nil
-            case 124, 125: // Right / Down -> Next video in folder
-                self.controller.openNextVideo()
+            case 124, 125: // Right / Down -> Next video in folder (stops cleanly at last item like native Quick Look)
+                if self.controller.openNextVideo(wrap: false),
+                   self.previousFrontmostApp?.bundleIdentifier == "com.apple.finder",
+                   let url = self.controller.currentURL {
+                    FinderSelectionMonitor.shared.selectFileInFinderAsync(url)
+                }
                 return nil
             default:
                 break
@@ -255,6 +364,15 @@ private struct QuickLookHUDView: View {
                         .foregroundStyle(.white)
                         .lineLimit(1)
                         .truncationMode(.middle)
+
+                    if controller.siblingVideos.count > 1 {
+                        Text("\(controller.currentSiblingIndex + 1)/\(controller.siblingVideos.count)")
+                            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.68))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.white.opacity(0.12), in: Capsule())
+                    }
 
                     Text(hudBadgeText)
                         .font(.system(size: 9.5, weight: .bold, design: .monospaced))

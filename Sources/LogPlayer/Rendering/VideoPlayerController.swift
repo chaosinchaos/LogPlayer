@@ -53,11 +53,23 @@ public final class VideoPlayerController: ObservableObject {
 
     // LUT & Color controls
     @Published public var lutEnabled: Bool = true {
-        didSet { renderer?.lutEnabled = lutEnabled }
+        didSet {
+            if pendingFrameStyle != nil {
+                pendingFrameStyle?.lutEnabled = lutEnabled
+            } else {
+                renderer?.lutEnabled = lutEnabled
+            }
+        }
     }
 
     @Published public var lutIntensity: Double = 1.0 {
-        didSet { renderer?.lutIntensity = Float(lutIntensity) }
+        didSet {
+            if pendingFrameStyle != nil {
+                pendingFrameStyle?.lutIntensity = Float(lutIntensity)
+            } else {
+                renderer?.lutIntensity = Float(lutIntensity)
+            }
+        }
     }
 
     @Published public var splitCompareEnabled: Bool = false {
@@ -69,11 +81,21 @@ public final class VideoPlayerController: ObservableObject {
     }
 
     @Published public var exposureEV: Double = 0.0 {
-        didSet { renderer?.exposureEV = Float(exposureEV) }
+        didSet {
+            if pendingFrameStyle != nil {
+                pendingFrameStyle?.exposureEV = Float(exposureEV)
+            } else {
+                renderer?.exposureEV = Float(exposureEV)
+            }
+        }
     }
 
     @Published public var selectedLUTID: String? {
-        didSet { applySelectedLUT() }
+        didSet {
+            if pendingFrameStyle == nil {
+                applySelectedLUT()
+            }
+        }
     }
 
     @Published public private(set) var activeLUTName: String = "未加载 LUT"
@@ -96,6 +118,17 @@ public final class VideoPlayerController: ObservableObject {
     private var wasPlayingBeforeScrub: Bool = false
     private var isSeekInFlight: Bool = false
     private var pendingScrubTime: Double?
+
+    /// Deferred renderer parameters applied atomically when the first frame of a newly switched video arrives,
+    /// eliminating black flashes and rotation/LUT flicker between clips.
+    private struct PendingFrameStyle {
+        var rotationDegrees: Int32
+        var lutEnabled: Bool
+        var lutIntensity: Float
+        var exposureEV: Float
+        var lut: CubeLUT?
+    }
+    private nonisolated(unsafe) var pendingFrameStyle: PendingFrameStyle?
 
     public nonisolated static let supportedVideoExtensions: Set<String> = ["mov", "mp4", "m4v"]
 
@@ -135,6 +168,7 @@ public final class VideoPlayerController: ObservableObject {
         statusObserver = nil
         player.replaceCurrentItem(with: nil)
         videoOutput = nil
+        pendingFrameStyle = nil
         renderer?.clearFrame()
     }
 
@@ -149,8 +183,15 @@ public final class VideoPlayerController: ObservableObject {
         }
     }
 
-    public func open(url: URL, autoPlay: Bool = true) {
+    public func open(
+        url: URL,
+        autoPlay: Bool = true,
+        customSiblings: [URL]? = nil,
+        clearPreviousFrame: Bool = true
+    ) {
         loadTask?.cancel()
+        statusObserver?.invalidate()
+        statusObserver = nil
         errorMessage = nil
         currentURL = url
         isLoaded = false
@@ -160,34 +201,72 @@ public final class VideoPlayerController: ObservableObject {
         wasPlayingBeforeScrub = false
         isSeekInFlight = false
         pendingScrubTime = nil
-        renderer?.clearFrame()
+
+        // Stop previous audio & freeze videoOutput immediately so old frames never bleed into the new clip
+        player.pause()
+        isPlaying = false
+        videoOutput = nil
+
+        if clearPreviousFrame {
+            pendingFrameStyle = nil
+            renderer?.clearFrame()
+        }
 
         // 1. Instant multi-brand Log metadata parse (< 2ms)
         let meta = LogMetadataParser.inspect(url: url)
         self.videoMetadata = meta
 
         // 2. Automatically select mapped LUT for detected Log profile & set auto-enable state
+        let resolvedLUTID: String?
         if meta.isLog {
-            self.selectedLUTID = AppSettings.shared.resolvedLUTID(
+            resolvedLUTID = AppSettings.shared.resolvedLUTID(
                 for: meta.logProfile,
                 colorGamut: meta.colorGamut
             )
-        } else if self.selectedLUTID == nil {
-            self.selectedLUTID = AppSettings.shared.selectedLUTID ?? LUTLibrary.shared.defaultLUTDescriptor?.id
+        } else {
+            resolvedLUTID = self.selectedLUTID ?? AppSettings.shared.selectedLUTID ?? LUTLibrary.shared.defaultLUTDescriptor?.id
         }
 
+        let targetLUTEnabled: Bool
         switch AppSettings.shared.lutAutoMode {
         case .smartAuto:
-            self.lutEnabled = meta.isLog
+            targetLUTEnabled = meta.isLog
         case .alwaysOn:
-            self.lutEnabled = true
+            targetLUTEnabled = true
         }
-        self.lutIntensity = AppSettings.shared.defaultLUTIntensity
-        self.exposureEV = 0.0
-        applySelectedLUT()
+        let targetIntensity = AppSettings.shared.defaultLUTIntensity
+        let targetLUT = LUTLibrary.shared.loadLUT(byID: resolvedLUTID)
 
-        // 3. Scan sibling videos in same folder
-        refreshSiblings(for: url)
+        if clearPreviousFrame {
+            self.selectedLUTID = resolvedLUTID
+            self.lutEnabled = targetLUTEnabled
+            self.lutIntensity = targetIntensity
+            self.exposureEV = 0.0
+            applySelectedLUT()
+        } else {
+            // Keep previous frame's LUT/rotation intact until the new clip's first decoded frame arrives
+            self.activeLUTName = targetLUT?.title ?? "未找到 .cube LUT"
+            self.pendingFrameStyle = PendingFrameStyle(
+                rotationDegrees: self.renderer?.videoRotationDegrees ?? 0,
+                lutEnabled: targetLUTEnabled,
+                lutIntensity: Float(targetIntensity),
+                exposureEV: 0.0,
+                lut: targetLUT
+            )
+            self.selectedLUTID = resolvedLUTID
+            self.lutEnabled = targetLUTEnabled
+            self.lutIntensity = targetIntensity
+            self.exposureEV = 0.0
+        }
+
+        // 3. Use Finder's exact ordered list if provided, otherwise scan same folder
+        if let customSiblings, !customSiblings.isEmpty {
+            siblingVideos = customSiblings
+            let targetPath = url.standardizedFileURL.path
+            currentSiblingIndex = siblingVideos.firstIndex(where: { $0.standardizedFileURL.path == targetPath }) ?? 0
+        } else {
+            refreshSiblings(for: url)
+        }
 
         // 4. Load AVAsset track format asynchronously and configure zero-copy video output
         loadTask = Task { [weak self] in
@@ -257,12 +336,23 @@ public final class VideoPlayerController: ObservableObject {
 
                 self.techInfo = info
                 self.duration = info.durationSeconds
-                self.renderer?.videoRotationDegrees = info.rotationDegrees
-                self.renderer?.lutEnabled = self.lutEnabled
-                self.renderer?.lutIntensity = Float(self.lutIntensity)
-                self.renderer?.splitEnabled = self.splitCompareEnabled
-                self.renderer?.splitPosition = Float(self.splitPosition)
-                self.renderer?.exposureEV = Float(self.exposureEV)
+
+                if clearPreviousFrame {
+                    self.renderer?.videoRotationDegrees = info.rotationDegrees
+                    self.renderer?.lutEnabled = self.lutEnabled
+                    self.renderer?.lutIntensity = Float(self.lutIntensity)
+                    self.renderer?.splitEnabled = self.splitCompareEnabled
+                    self.renderer?.splitPosition = Float(self.splitPosition)
+                    self.renderer?.exposureEV = Float(self.exposureEV)
+                } else {
+                    self.pendingFrameStyle = PendingFrameStyle(
+                        rotationDegrees: info.rotationDegrees,
+                        lutEnabled: targetLUTEnabled,
+                        lutIntensity: Float(targetIntensity),
+                        exposureEV: 0.0,
+                        lut: targetLUT
+                    )
+                }
 
                 let outputAttrs: [String: Any] = [
                     kCVPixelBufferPixelFormatTypeKey as String: preferredPixelFormat,
@@ -298,6 +388,7 @@ public final class VideoPlayerController: ObservableObject {
                             self.isLoaded = true
                             // Pull initial frame immediately even if paused
                             if let pb = self.copyPixelBufferForced() {
+                                self.applyPendingFrameStyleIfNeeded()
                                 self.renderer?.setExplicitPixelBuffer(pb)
                             }
                             if autoPlay {
@@ -328,6 +419,30 @@ public final class VideoPlayerController: ObservableObject {
     public func pause() {
         player.pause()
         isPlaying = false
+    }
+
+    /// Fully stops playback, cancels any in-flight async asset load, and clears the current frame.
+    /// Prevents delayed autoplay after rapidly closing the Quick Look HUD.
+    public func stop() {
+        loadTask?.cancel()
+        loadTask = nil
+        statusObserver?.invalidate()
+        statusObserver = nil
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+            self.endObserver = nil
+        }
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        videoOutput = nil
+        isPlaying = false
+        isLoaded = false
+        isScrubbing = false
+        wasPlayingBeforeScrub = false
+        isSeekInFlight = false
+        pendingScrubTime = nil
+        pendingFrameStyle = nil
+        renderer?.clearFrame()
     }
 
     public func togglePlayPause() {
@@ -459,16 +574,32 @@ public final class VideoPlayerController: ObservableObject {
         AppSettings.shared.setDefaultLUT(id, for: videoMetadata.logProfile)
     }
 
-    public func openNextVideo() {
-        guard siblingVideos.count > 1 else { return }
-        let nextIdx = (currentSiblingIndex + 1) % siblingVideos.count
-        open(url: siblingVideos[nextIdx], autoPlay: true)
+    @discardableResult
+    public func openNextVideo(wrap: Bool = true) -> Bool {
+        guard siblingVideos.count > 1 else { return false }
+        let nextIdx: Int
+        if wrap {
+            nextIdx = (currentSiblingIndex + 1) % siblingVideos.count
+        } else {
+            guard currentSiblingIndex + 1 < siblingVideos.count else { return false }
+            nextIdx = currentSiblingIndex + 1
+        }
+        open(url: siblingVideos[nextIdx], autoPlay: true, customSiblings: siblingVideos, clearPreviousFrame: false)
+        return true
     }
 
-    public func openPreviousVideo() {
-        guard siblingVideos.count > 1 else { return }
-        let prevIdx = (currentSiblingIndex - 1 + siblingVideos.count) % siblingVideos.count
-        open(url: siblingVideos[prevIdx], autoPlay: true)
+    @discardableResult
+    public func openPreviousVideo(wrap: Bool = true) -> Bool {
+        guard siblingVideos.count > 1 else { return false }
+        let prevIdx: Int
+        if wrap {
+            prevIdx = (currentSiblingIndex - 1 + siblingVideos.count) % siblingVideos.count
+        } else {
+            guard currentSiblingIndex > 0 else { return false }
+            prevIdx = currentSiblingIndex - 1
+        }
+        open(url: siblingVideos[prevIdx], autoPlay: true, customSiblings: siblingVideos, clearPreviousFrame: false)
+        return true
     }
 
     private func handlePlaybackEnded() {
@@ -501,7 +632,33 @@ public final class VideoPlayerController: ObservableObject {
         guard itemTime.isValid, output.hasNewPixelBuffer(forItemTime: itemTime) else {
             return nil
         }
-        return output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil)
+        guard let pb = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil) else {
+            return nil
+        }
+        applyPendingFrameStyleIfNeeded()
+        return pb
+    }
+
+    private nonisolated func applyPendingFrameStyleIfNeeded() {
+        guard let style = pendingFrameStyle else { return }
+        pendingFrameStyle = nil
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                renderer?.videoRotationDegrees = style.rotationDegrees
+                renderer?.lutEnabled = style.lutEnabled
+                renderer?.lutIntensity = style.lutIntensity
+                renderer?.exposureEV = style.exposureEV
+                renderer?.setLUT(style.lut)
+            }
+        } else {
+            Task { @MainActor [weak self] in
+                self?.renderer?.videoRotationDegrees = style.rotationDegrees
+                self?.renderer?.lutEnabled = style.lutEnabled
+                self?.renderer?.lutIntensity = style.lutIntensity
+                self?.renderer?.exposureEV = style.exposureEV
+                self?.renderer?.setLUT(style.lut)
+            }
+        }
     }
 
     private func copyPixelBufferForced() -> CVPixelBuffer? {

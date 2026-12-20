@@ -14,7 +14,7 @@ public struct LogPlayerMain {
 }
 
 @MainActor
-public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
     private let playerController = VideoPlayerController()
     private let quickLookHUD = QuickLookHUDManager()
     private let finderInterceptor = FinderQuickLookInterceptor()
@@ -22,11 +22,38 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     private var mainWindow: NSWindow?
     private var settingsWindow: NSWindow?
     private var statusItem: NSStatusItem?
+    private var statusMenu = NSMenu()
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
+        if CommandLine.arguments.contains("--diagnose-permissions") {
+            finderInterceptor.refreshConfiguration()
+            let d = finderInterceptor.currentDiagnostics()
+            print("isAccessibilityTrusted=\(d.isAccessibilityTrusted)")
+            print("isFinderAccessibilityTrusted=\(d.isFinderAccessibilityTrusted)")
+            print("isAllAppsAccessibilityTrusted=\(d.isAllAppsAccessibilityTrusted)")
+            print("isInputMonitoringGranted=\(d.isInputMonitoringGranted)")
+            print("isPostEventGranted=\(d.isPostEventGranted)")
+            print("isSpacebarTapActive=\(d.isSpacebarTapActive)")
+            print("tapMode=\(d.tapModeDescription)")
+            print("lastEventTrace=\(d.lastEventTrace)")
+            NSApp.terminate(nil)
+            return
+        }
+
         setupMainMenu()
         setupStatusBarItem()
         setupFinderQuickLook()
+
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.finderInterceptor.refreshConfiguration()
+                self?.rebuildStatusBarMenu()
+            }
+        }
 
         // Check command line arguments for direct file opening (e.g. `LogPlayer Z8V_9418.MOV`)
         let cliArgs = CommandLine.arguments.dropFirst()
@@ -133,17 +160,35 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         }
 
         let view = SettingsView(
+            getDiagnostics: { [weak self] in
+                self?.finderInterceptor.currentDiagnostics() ?? FinderPermissionDiagnostics(
+                    isAccessibilityTrusted: false,
+                    isFinderAccessibilityTrusted: false,
+                    isAllAppsAccessibilityTrusted: false,
+                    isInputMonitoringGranted: false,
+                    isPostEventGranted: false,
+                    isSpacebarTapActive: false,
+                    tapModeDescription: "未激活",
+                    lastEventTrace: "未初始化"
+                )
+            },
             onSettingsChanged: { [weak self] in
                 self?.finderInterceptor.refreshConfiguration()
                 self?.rebuildStatusBarMenu()
             },
             onRequestAccessibility: {
                 FinderQuickLookInterceptor.requestAccessibilityPermission()
+            },
+            onRequestInputMonitoring: {
+                FinderQuickLookInterceptor.requestInputMonitoringPermission()
+            },
+            onRelaunchApp: { [weak self] in
+                self?.relaunchSelf()
             }
         )
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 600, height: 480),
+            contentRect: NSRect(x: 0, y: 0, width: 620, height: 520),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -163,8 +208,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     private func setupFinderQuickLook() {
         quickLookHUD.onOpenInMainPlayer = { [weak self] url, seekTime in
             guard let self else { return }
+            let orderedSiblings = self.quickLookHUD.controller.siblingVideos
             self.showMainWindow()
-            self.playerController.open(url: url, autoPlay: true)
+            self.playerController.open(
+                url: url,
+                autoPlay: true,
+                customSiblings: orderedSiblings.isEmpty ? nil : orderedSiblings
+            )
             if seekTime > 0.2 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                     self.playerController.seek(to: seekTime)
@@ -178,6 +228,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
 
         finderInterceptor.onOpenQuickLook = { [weak self] url in
             self?.quickLookHUD.show(url: url)
+        }
+
+        finderInterceptor.onUpdateQuickLookSilently = { [weak self] url in
+            self?.quickLookHUD.updateSilently(url: url)
         }
 
         finderInterceptor.onCloseQuickLook = { [weak self] in
@@ -196,20 +250,30 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
             button.image?.isTemplate = true
             button.toolTip = "LogPlayer（Finder 快速查看常驻）"
         }
+        statusMenu.delegate = self
+        item.menu = statusMenu
         self.statusItem = item
         rebuildStatusBarMenu()
     }
 
+    public func menuWillOpen(_ menu: NSMenu) {
+        if menu === statusMenu {
+            finderInterceptor.refreshConfiguration()
+            rebuildStatusBarMenu()
+        }
+    }
+
     private func rebuildStatusBarMenu() {
-        let menu = NSMenu()
+        let menu = statusMenu
+        menu.removeAllItems()
         let settings = AppSettings.shared
-        let trusted = AXIsProcessTrusted()
+        let diag = finderInterceptor.currentDiagnostics()
 
         let statusTitle: String
-        if settings.finderSpacebarEnabled && trusted {
-            statusTitle = "Finder 空格 Log 预览：已启用"
-        } else if settings.finderSpacebarEnabled && !trusted {
-            statusTitle = "Finder 空格预览：需辅助功能权限"
+        if settings.finderSpacebarEnabled && diag.isReady {
+            statusTitle = "Finder 空格 Log 预览：已启用（\(diag.tapModeDescription)）"
+        } else if settings.finderSpacebarEnabled && !diag.isReady {
+            statusTitle = "Finder 空格预览：需辅助功能与输入监控权限"
         } else {
             statusTitle = "Finder 空格预览：已关闭"
         }
@@ -238,10 +302,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         toggleSpace.state = settings.finderSpacebarEnabled ? .on : .off
         menu.addItem(toggleSpace)
 
-        if !trusted {
-            let perm = NSMenuItem(title: "前往授予辅助功能权限...", action: #selector(requestAccessibility), keyEquivalent: "")
+        if !diag.isReady {
+            let perm = NSMenuItem(title: "打开辅助功能权限设置...", action: #selector(requestAccessibility), keyEquivalent: "")
             perm.target = self
             menu.addItem(perm)
+
+            let listenPerm = NSMenuItem(title: "打开输入监控权限设置...", action: #selector(requestInputMonitoring), keyEquivalent: "")
+            listenPerm.target = self
+            menu.addItem(listenPerm)
         }
 
         let prefs = NSMenuItem(title: "设置与 LUT 管理...", action: #selector(showSettingsWindow), keyEquivalent: ",")
@@ -252,8 +320,21 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
 
         let quit = NSMenuItem(title: "退出 LogPlayer", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quit)
+    }
 
-        statusItem?.menu = menu
+    @objc private func requestInputMonitoring() {
+        FinderQuickLookInterceptor.requestInputMonitoringPermission()
+    }
+
+    private func relaunchSelf() {
+        let bundleURL = Bundle.main.bundleURL
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: bundleURL, configuration: config) { _, _ in
+            Task { @MainActor in
+                NSApp.terminate(nil)
+            }
+        }
     }
 
     @objc private func previewFinderSelectionNow() {

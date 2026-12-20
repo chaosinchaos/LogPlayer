@@ -11,8 +11,8 @@ A fast, native macOS video player & Finder Quick Look-style HUD for camera **Log
 Download the latest universal macOS release (**Apple Silicon & Intel**, macOS 13.0+) from **[GitHub Releases](https://github.com/chaosinchaos/LogPlayer/releases/latest)**：
 
 1. **Install / 安装**
-   - Download **`LogPlayer-v1.0.1-macOS-universal.dmg`** (or `.zip`) and drag `LogPlayer.app` into **`/Applications`**.
-   - 下载 **`LogPlayer-v1.0.1-macOS-universal.dmg`**（或 `.zip`），将 `LogPlayer.app` 拖入 **`应用程序 (/Applications)`** 文件夹。
+   - Download **`LogPlayer-v1.0.2-macOS-universal.dmg`** (or `.zip`) and drag `LogPlayer.app` into **`/Applications`**.
+   - 下载 **`LogPlayer-v1.0.2-macOS-universal.dmg`**（或 `.zip`），将 `LogPlayer.app` 拖入 **`应用程序 (/Applications)`** 文件夹。
 
 2. **First Launch Note (macOS Gatekeeper) / 首次打开说明**
    - Since this is an open-source ad-hoc signed build (not notarized with a paid Apple Developer certificate), macOS may show *"LogPlayer is damaged / cannot be verified"* on first launch after downloading from a browser. Run once in Terminal:
@@ -77,10 +77,11 @@ Download the latest universal macOS release (**Apple Silicon & Intel**, macOS 13
 | :--- | :--- |
 | `Space` (in Finder) | Open Quick Look HUD for Log videos（选中 Log 视频按空格预览，需辅助功能权限） |
 | `⌥ + Space` | Quick preview selected Finder video（随时快速预览 Finder 选中视频，免辅助功能权限） |
-| `Space` / `Esc` (in HUD) | Close HUD（关闭浮窗） |
+| `Space` / `Esc` / `⌘W` (in HUD) | Close HUD and restore focus to Finder（关闭浮窗并将焦点交还 Finder） |
 | `P` / `K` | Play / Pause inside HUD（浮窗内播放 / 暂停） |
 | `L` / `S` | Toggle LUT / Split-Screen Compare（开关 LUT / 分屏对比） |
-| `←` `→` `↑` `↓` | Switch to previous / next video in folder（切换同目录上 / 下一个视频） |
+| `←` `→` `↑` `↓` | Switch previous / next video following Finder's sort order & sync Finder selection（按 Finder 排序切换视频并同步选中项） |
+| `Shift + ← / →` | Seek -5s / +5s inside HUD（浮窗内快退 / 快进 5 秒） |
 | `Enter` | Open clip in full LogPlayer window at current timestamp（在完整播放器窗口继续播放） |
 
 ---
@@ -91,10 +92,15 @@ Download the latest universal macOS release (**Apple Silicon & Intel**, macOS 13
    启动 `LogPlayer.app`（关闭主窗口后默认常驻顶部菜单栏）。
 2. Open **Settings → Finder 快速查看** (`⌘,`).  
    打开 **设置 → Finder 快速查看**（`⌘,`）。
-3. Click **前往授权** and enable `LogPlayer` in **System Settings → Privacy & Security → Accessibility**.  
-   点击 **前往授权**，在「系统设置 → 隐私与安全性 → 辅助功能」中勾选 `LogPlayer`。
-4. Select any Log `.MOV`/`.MP4` in Finder and press **Spacebar** (allow Automation access to Finder on the first prompt).  
-   回到 Finder 选中任意 Log 视频按 **空格键**（首次读取选中文件时允许“控制 Finder”弹窗即可）。
+3. Click **打开辅助功能** and enable `LogPlayer` in **System Settings → Privacy & Security → Accessibility** (on macOS 27+, click the `(i)` icon next to `LogPlayer` to ensure Finder or All Apps access is enabled).  
+   点击 **打开辅助功能**，在「系统设置 → 隐私与安全性 → 辅助功能」中启用 `LogPlayer`（macOS 27+ 可点右侧 `(i)` 确认允许控制访达或所有 App）。
+4. Click **打开输入监控** and enable `LogPlayer` in **System Settings → Privacy & Security → Input Monitoring** (required on macOS 27+ for intercepting Spacebar).  
+   点击 **打开输入监控**，在「系统设置 → 隐私与安全性 → 输入监控」中勾选 `LogPlayer`（macOS 27+ 监听空格按键必需）。
+5. Click **重启 LogPlayer 使权限生效**, then select any Log `.MOV`/`.MP4` in Finder and press **Spacebar**.  
+   点击 **重启 LogPlayer 使权限生效**，之后在 Finder 选中任意 Log 视频按 **空格键** 即可预览。
+
+> **Upgrade Note / 升级提示**：Because open-source builds use ad-hoc signing, after replacing `/Applications/LogPlayer.app` with a newer version, remove the old `LogPlayer` entry (`-`) and re-add (`+`) it in Accessibility & Input Monitoring if Spacebar stops triggering.  
+> 由于开源包使用本地 Ad-hoc 签名，覆盖升级新版后若空格预览失效，在「辅助功能」和「输入监控」中点左下角 `-` 删除旧记录再点 `+` 重新添加即可。
 
 ---
 
@@ -113,7 +119,7 @@ cd LogPlayer
 ./scripts/build_app.sh release
 
 # Or build Universal (arm64 + x86_64) DMG & ZIP -> build/release-assets/
-./scripts/package_release.sh 1.0.1
+./scripts/package_release.sh 1.0.2
 ```
 
 ### Run Unit Tests / 运行单元测试

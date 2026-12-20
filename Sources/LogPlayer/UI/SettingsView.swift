@@ -6,20 +6,31 @@ import UniformTypeIdentifiers
 public struct SettingsView: View {
     @ObservedObject private var settings = AppSettings.shared
     @ObservedObject private var lutLibrary = LUTLibrary.shared
-    @State private var isAccessibilityTrusted: Bool = AXIsProcessTrusted()
+    @State private var diagnostics: FinderPermissionDiagnostics
+    @State private var finderTestResult: String?
     @State private var importError: String?
 
+    public var getDiagnostics: () -> FinderPermissionDiagnostics
     public var onSettingsChanged: () -> Void
     public var onRequestAccessibility: () -> Void
+    public var onRequestInputMonitoring: () -> Void
+    public var onRelaunchApp: () -> Void
 
     private let timer = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
 
     public init(
+        getDiagnostics: @escaping () -> FinderPermissionDiagnostics,
         onSettingsChanged: @escaping () -> Void,
-        onRequestAccessibility: @escaping () -> Void
+        onRequestAccessibility: @escaping () -> Void,
+        onRequestInputMonitoring: @escaping () -> Void,
+        onRelaunchApp: @escaping () -> Void
     ) {
+        self.getDiagnostics = getDiagnostics
         self.onSettingsChanged = onSettingsChanged
         self.onRequestAccessibility = onRequestAccessibility
+        self.onRequestInputMonitoring = onRequestInputMonitoring
+        self.onRelaunchApp = onRelaunchApp
+        self._diagnostics = State(initialValue: getDiagnostics())
     }
 
     public var body: some View {
@@ -39,13 +50,9 @@ public struct SettingsView: View {
                     Label("LUT 库与播放", systemImage: "camera.filters")
                 }
         }
-        .frame(width: 600, height: 460)
+        .frame(width: 620, height: 500)
         .onReceive(timer) { _ in
-            let trusted = AXIsProcessTrusted()
-            if trusted != isAccessibilityTrusted {
-                isAccessibilityTrusted = trusted
-                onSettingsChanged()
-            }
+            refreshDiagnostics()
         }
         .alert("导入 LUT 失败", isPresented: Binding(
             get: { importError != nil },
@@ -54,6 +61,14 @@ public struct SettingsView: View {
             Button("好", role: .cancel) {}
         } message: {
             Text(importError ?? "")
+        }
+    }
+
+    private func refreshDiagnostics() {
+        onSettingsChanged()
+        let latest = getDiagnostics()
+        if latest != diagnostics {
+            diagnostics = latest
         }
     }
 
@@ -117,7 +132,7 @@ public struct SettingsView: View {
         Form {
             Section {
                 Toggle("在 Finder 中按空格键智能接管 Log 视频预览", isOn: $settings.finderSpacebarEnabled)
-                    .onChange(of: settings.finderSpacebarEnabled) { _ in onSettingsChanged() }
+                    .onChange(of: settings.finderSpacebarEnabled) { _ in refreshDiagnostics() }
 
                 Picker("空格键接管范围", selection: $settings.finderSpacebarScope) {
                     ForEach(FinderSpacebarScope.allCases) { scope in
@@ -127,7 +142,7 @@ public struct SettingsView: View {
                 .disabled(!settings.finderSpacebarEnabled)
 
                 Toggle("启用全局快捷键 ⌥ + Space 预览 Finder 当前选中视频", isOn: $settings.optionSpaceHotkeyEnabled)
-                    .onChange(of: settings.optionSpaceHotkeyEnabled) { _ in onSettingsChanged() }
+                    .onChange(of: settings.optionSpaceHotkeyEnabled) { _ in refreshDiagnostics() }
 
                 Toggle("关闭主窗口后保持菜单栏常驻（使 Finder 快速查看持续可用）", isOn: $settings.keepMenuBarRunning)
             } header: {
@@ -135,33 +150,124 @@ public struct SettingsView: View {
             }
 
             Section {
+                // Overall EventTap Status
                 HStack {
-                    Image(systemName: isAccessibilityTrusted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(isAccessibilityTrusted ? .green : .orange)
+                    Image(systemName: diagnostics.isReady ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(diagnostics.isReady ? .green : .orange)
                         .font(.system(size: 16))
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(isAccessibilityTrusted ? "辅助功能权限：已授权" : "辅助功能权限：未授权")
+                        Text(diagnostics.isReady
+                             ? "空格键监听：已就绪（\(diagnostics.tapModeDescription)）"
+                             : "空格键监听：尚未激活")
                             .font(.system(size: 12, weight: .semibold))
-                        Text(isAccessibilityTrusted
-                             ? "Finder 空格键智能接管已就绪，选中 Nikon/Sony/Canon/Apple/Fujifilm Log 视频按空格即可预览。"
-                             : "监听 Finder 空格键需要辅助功能权限；不授权仍可使用 ⌥ + Space 快捷键。")
+                        Text(diagnostics.isReady
+                             ? "在 Finder 选中 Log 视频按空格即可预览。"
+                             : "需在系统设置授予权限后才能拦截 Finder 空格键；不授权仍可使用 ⌥ + Space。")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if !isAccessibilityTrusted {
-                        Button("前往授权") {
-                            onRequestAccessibility()
-                        }
-                        .buttonStyle(.borderedProminent)
+                }
+                .padding(.vertical, 2)
+
+                // Accessibility Row
+                HStack {
+                    Image(systemName: (diagnostics.isAllAppsAccessibilityTrusted || diagnostics.isFinderAccessibilityTrusted) ? "checkmark.circle.fill" : "xmark.circle.fill")
+                        .foregroundStyle((diagnostics.isAllAppsAccessibilityTrusted || diagnostics.isFinderAccessibilityTrusted) ? .green : .secondary)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("辅助功能（控制整台 Mac / 访达）")
+                            .font(.system(size: 11.5, weight: .medium))
+                        Text(accessibilityStatusText)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("打开辅助功能") {
+                        onRequestAccessibility()
                     }
                 }
-                .padding(.vertical, 4)
+
+                // Input Monitoring Row (Required on macOS 27+ for CGEventTap)
+                HStack {
+                    Image(systemName: diagnostics.isInputMonitoringGranted ? "checkmark.circle.fill" : "xmark.circle.fill")
+                        .foregroundStyle(diagnostics.isInputMonitoringGranted ? .green : .secondary)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("输入监控（监听 Finder 空格按键）")
+                            .font(.system(size: 11.5, weight: .medium))
+                        Text(diagnostics.isInputMonitoringGranted ? "已授权" : "未授权（macOS 27+ 必须允许此项）")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("打开输入监控") {
+                        onRequestInputMonitoring()
+                    }
+                }
+
+                HStack {
+                    Button("重新检测权限") {
+                        refreshDiagnostics()
+                    }
+                    Button("测试读取 Finder 选中文件") {
+                        runFinderSelectionTest()
+                    }
+                    Spacer()
+                    Button("重启 LogPlayer 使权限生效") {
+                        onRelaunchApp()
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .padding(.top, 2)
+
+                // Live Event Trace & Finder Selection Test Result
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("最近空格事件：\(diagnostics.lastEventTrace)")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                    if let testResult = finderTestResult {
+                        Text("Finder 读取测试：\(testResult)")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(.primary)
+                            .textSelection(.enabled)
+                    }
+                }
+                .padding(.top, 2)
             } header: {
-                Text("系统权限状态")
+                Text("系统权限状态（适配 macOS 27+ 细粒度权限）")
+            } footer: {
+                Text("在 macOS 27+ 中，请同时确认「辅助功能」与「输入监控」均已勾选 LogPlayer；若辅助功能列表内有右侧 (i) 按钮，点开确认已允许控制，授权后点击「重启 LogPlayer」即可生效。")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
+    }
+
+    private func runFinderSelectionTest() {
+        if let snap = FinderSelectionMonitor.shared.querySelectionSync(useCacheIfFresh: false) {
+            let logText = snap.isLog ? "Log (\(snap.logProfile.displayName))" : "非 Log (\(snap.logProfile.displayName))"
+            var extra = ""
+            if let ordered = FinderSelectionMonitor.shared.fetchOrderedVideosWithInfo(around: snap.url) {
+                let previewNames = ordered.videos.prefix(3).map(\.lastPathComponent).joined(separator: " → ")
+                extra = "\n排序方式：\(ordered.methodDescription) | 前几项：\(previewNames)"
+            }
+            finderTestResult = "成功 [\(snap.source)]：\(snap.url.lastPathComponent) · \(logText)\(extra)"
+        } else {
+            finderTestResult = "失败：\(FinderSelectionMonitor.shared.lastErrorDescription() ?? "未选中文件")"
+        }
+    }
+
+    private var accessibilityStatusText: String {
+        if diagnostics.isAllAppsAccessibilityTrusted {
+            return "已授权（全局）"
+        } else if diagnostics.isFinderAccessibilityTrusted {
+            return "已授权（仅限访达）"
+        } else if diagnostics.isAccessibilityTrusted {
+            return "已授权"
+        } else {
+            return "未授权"
+        }
     }
 
     // MARK: - LUT Library & Playback Tab

@@ -246,6 +246,96 @@ final class LogPlayerTests: XCTestCase {
         XCTAssertEqual(tex.depth, 33)
     }
 
+    func testFinderSortSpecSizeAndNameOrder() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LogPlayerSortTest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let a = tmpDir.appendingPathComponent("A_small.mov")
+        let b = tmpDir.appendingPathComponent("B_large.mov")
+        let c = tmpDir.appendingPathComponent("C_medium.mov")
+        try Data(repeating: 0, count: 100).write(to: a)
+        try Data(repeating: 0, count: 5000).write(to: b)
+        try Data(repeating: 0, count: 1000).write(to: c)
+
+        let bySizeDesc = FinderSortSpec(field: .size, ascending: false).sort(urls: [a, b, c])
+        XCTAssertEqual(bySizeDesc.map(\.lastPathComponent), ["B_large.mov", "C_medium.mov", "A_small.mov"])
+
+        let bySizeAsc = FinderSortSpec(field: .size, ascending: true).sort(urls: [a, b, c])
+        XCTAssertEqual(bySizeAsc.map(\.lastPathComponent), ["A_small.mov", "C_medium.mov", "B_large.mov"])
+
+        let byNameDesc = FinderSortSpec(field: .name, ascending: false).sort(urls: [a, b, c])
+        XCTAssertEqual(byNameDesc.map(\.lastPathComponent), ["C_medium.mov", "B_large.mov", "A_small.mov"])
+    }
+
+    func testFinderSortColumnNameMapping() {
+        XCTAssertEqual(FinderSelectionMonitor.mapSortColumnName("size column"), .size)
+        XCTAssertEqual(FinderSelectionMonitor.mapSortColumnName("大小"), .size)
+        XCTAssertEqual(FinderSelectionMonitor.mapSortColumnName("modification date column"), .dateModified)
+        XCTAssertEqual(FinderSelectionMonitor.mapSortColumnName("修改日期"), .dateModified)
+        XCTAssertEqual(FinderSelectionMonitor.mapSortColumnName("creation date column"), .dateCreated)
+        XCTAssertEqual(FinderSelectionMonitor.mapSortColumnName("创建日期"), .dateCreated)
+        XCTAssertEqual(FinderSelectionMonitor.mapSortColumnName("添加日期"), .dateAdded)
+        XCTAssertEqual(FinderSelectionMonitor.mapSortColumnName("种类"), .kind)
+        XCTAssertEqual(FinderSelectionMonitor.mapSortColumnName("name column"), .name)
+        XCTAssertEqual(FinderSelectionMonitor.mapSortColumnName("名称"), .name)
+    }
+
+    @MainActor
+    func testVideoPlayerPreservesCustomFinderSiblingOrderAndStop() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LogPlayerNavTest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let a = tmpDir.appendingPathComponent("A_small.mov")
+        let b = tmpDir.appendingPathComponent("B_large.mov")
+        let c = tmpDir.appendingPathComponent("C_medium.mov")
+        try Data(repeating: 0, count: 100).write(to: a)
+        try Data(repeating: 0, count: 5000).write(to: b)
+        try Data(repeating: 0, count: 1000).write(to: c)
+
+        let sizeDescOrder = FinderSortSpec(field: .size, ascending: false).sort(urls: [a, b, c])
+        XCTAssertEqual(sizeDescOrder.map(\.lastPathComponent), ["B_large.mov", "C_medium.mov", "A_small.mov"])
+
+        let controller = VideoPlayerController()
+        controller.open(url: b, autoPlay: false, customSiblings: sizeDescOrder)
+        XCTAssertEqual(controller.currentURL?.lastPathComponent, "B_large.mov")
+        XCTAssertEqual(controller.currentSiblingIndex, 0)
+
+        // Next video MUST follow Size descending (C_medium.mov), NOT filename order
+        XCTAssertTrue(controller.openNextVideo(wrap: false))
+        XCTAssertEqual(controller.currentURL?.lastPathComponent, "C_medium.mov")
+        XCTAssertEqual(controller.currentSiblingIndex, 1)
+
+        XCTAssertTrue(controller.openNextVideo(wrap: false))
+        XCTAssertEqual(controller.currentURL?.lastPathComponent, "A_small.mov")
+        XCTAssertEqual(controller.currentSiblingIndex, 2)
+
+        // Quick Look non-wrapping navigation stops cleanly at the last video
+        XCTAssertFalse(controller.openNextVideo(wrap: false))
+        XCTAssertEqual(controller.currentURL?.lastPathComponent, "A_small.mov")
+        XCTAssertEqual(controller.currentSiblingIndex, 2)
+
+        XCTAssertTrue(controller.openPreviousVideo(wrap: false))
+        XCTAssertEqual(controller.currentURL?.lastPathComponent, "C_medium.mov")
+        XCTAssertEqual(controller.currentSiblingIndex, 1)
+
+        XCTAssertTrue(controller.openPreviousVideo(wrap: false))
+        XCTAssertEqual(controller.currentURL?.lastPathComponent, "B_large.mov")
+        XCTAssertEqual(controller.currentSiblingIndex, 0)
+
+        // Stops cleanly at the first video without wrapping
+        XCTAssertFalse(controller.openPreviousVideo(wrap: false))
+        XCTAssertEqual(controller.currentURL?.lastPathComponent, "B_large.mov")
+
+        controller.stop()
+        XCTAssertFalse(controller.isPlaying)
+        XCTAssertFalse(controller.isLoaded)
+        controller.cleanup()
+    }
+
     // MARK: - Binary Test Fixture Builders
 
     private func makeAtom(_ fourCC: String, payload: Data) -> Data {

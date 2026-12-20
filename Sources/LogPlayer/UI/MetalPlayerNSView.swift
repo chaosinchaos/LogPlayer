@@ -10,6 +10,8 @@ public final class InteractiveMetalView: MTKView {
 
     private var isDraggingSplit: Bool = false
 
+    public override var mouseDownCanMoveWindow: Bool { !isSplitEnabled }
+
     public override init(frame frameRect: CGRect, device: MTLDevice?) {
         super.init(frame: frameRect, device: device)
         registerForDraggedTypes([.fileURL])
